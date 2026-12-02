@@ -1,100 +1,102 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
 public class Graphics_Pipeline : MonoBehaviour
 {
-    // drag your material (with the texture as its Base Map) in here in the Inspector
-    public Material modelMaterial;
+    private Model myModel;
+    private Texture2D screenTexture;
+    private Color[] clearPixels;
+    private Color[] sourcePixels;
+    private int sourceWidth;
+    private int sourceHeight;
+    [Header("Scene References")]
+    public Texture2D textureFile; // Ensure "Read/Write" is enabled in Texture Import Settings!
+    public GameObject ScreenGO;
 
-    // size of texture image: 1024, 2048, 4096 
+    [Header("Settings")]
     public int textureSize = 1024;
+    public Color backgroundColor = new Color(0.15f, 0.15f, 0.2f, 1f);
+    private float angle = 0f;
+
 
     float rotationAngle = 30f;
     Vector3 rotationAxis = new Vector3(0.935674292f, 0.249513145f, 0.249513145f);
     Vector3 scaleBy = new Vector3(3, 1, 4);
     Vector3 translateBy = new Vector3(-5, 4, 5);
-
     Vector3 cameraPosition = new Vector3(17, 7, 54);
     Vector3 cameraTarget = new Vector3(4, 3, 4);
     Vector3 cameraUp = new Vector3(0.30656967f, 0.245255736f, 0.919709009f);
-
     float fieldOfView = 60f;
     float aspectRatio = 16f / 9f;
     float nearPlane = 0.3f;
     float farPlane = 1000f;
-    // -------------------------------------------------------------
 
+    // -------------------------------------------------------------
     void Start()
     {
-        Model myModel = new Model(textureSize);
-        myModel.CreateUnityGameObject(modelMaterial);
+        myModel = new Model(textureSize);
+        // myModel.CreateUnityGameObject(modelMaterial);
 
-        //Vertices
+        // Vertices
         List<Vector4> verts = Homog(myModel.vertices);
         Display("Vertices", verts);
 
-        //Transformation - Rotation
+        // Transformation - Rotation
         Matrix4x4 rotationMatrix = Matrix4x4.TRS(Vector3.zero, Quaternion.AngleAxis(rotationAngle, rotationAxis.normalized), Vector3.one);
         Display("Rotation Matrix", rotationMatrix);
-
         List<Vector4> imageAfterRotation = MatrixTransform(rotationMatrix, verts);
         Display("Image After Rotation", imageAfterRotation);
 
-        //Transformation - Scale
+        // Transformation - Scale
         Matrix4x4 scaleMatrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, scaleBy);
         Display("Scale Matrix", scaleMatrix);
-
         List<Vector4> imageAfterScale = MatrixTransform(scaleMatrix, imageAfterRotation);
         Display("Image After Scale", imageAfterScale);
 
-        //Transformation - Translation
+        // Transformation - Translation
         Matrix4x4 translationMatrix = Matrix4x4.TRS(translateBy, Quaternion.identity, Vector3.one);
         Display("Translation Matrix", translationMatrix);
-
         List<Vector4> imageAfterTranslation = MatrixTransform(translationMatrix, imageAfterScale);
         Display("Image After Translation", imageAfterTranslation);
 
-        //Single Matrix of Transformations 
+        // Single Matrix of Transformations
         Matrix4x4 singleMoT = translationMatrix * scaleMatrix * rotationMatrix;
         Display("Single Matrix of Transformations", singleMoT);
-
         List<Vector4> imageAfterSingleMoT = MatrixTransform(singleMoT, verts);
         Display("Image After Single MoT (should match Image After Translation)", imageAfterSingleMoT);
 
-        //View Matrix
+        // View Matrix
         Matrix4x4 viewMatrix = Matrix4x4.LookAt(cameraPosition, cameraTarget, cameraUp.normalized).inverse;
         Display("View Matrix", viewMatrix);
-
         List<Vector4> imageAfterView = MatrixTransform(viewMatrix, imageAfterTranslation);
         Display("Image After View", imageAfterView);
 
-        //Projection Matrix
+        // Projection Matrix
         Matrix4x4 projectionMatrix = Matrix4x4.Perspective(fieldOfView, aspectRatio, nearPlane, farPlane);
         Display("Projection Matrix", projectionMatrix);
-
         List<Vector4> imageAfterProjection = MatrixTransform(projectionMatrix, imageAfterView);
         Display("Image After Projection", imageAfterProjection);
 
-        //Single Matrix for Everything
+        // Single Matrix for Everything
         Matrix4x4 everythingMatrix = projectionMatrix * viewMatrix * singleMoT;
         Display("Single Matrix for Everything", everythingMatrix);
-
         List<Vector4> finalImage = MatrixTransform(everythingMatrix, verts);
         Display("Final Image (should match Image After Projection)", finalImage);
 
-        //Perspective divide 
+        // Perspective divide
         List<Vector2> projected = PerspectiveDivide(finalImage);
         Display("Projected 2D Points", projected);
 
-        //Line Clipping tests
-        TestClip(new Vector2(0.2f, 0.3f), new Vector2(0.5f, -0.4f));  // fully inside 
-        TestClip(new Vector2(2f, 2f), new Vector2(3f, 1.5f));         // fully outside one side 
-        TestClip(new Vector2(-2f, 0f), new Vector2(2f, 0f));          // horizontal
-        TestClip(new Vector2(0f, 3f), new Vector2(0f, -3f));          // vertical 
-        TestClip(new Vector2(2.4f, 2f), new Vector2(-0.9f, -1.5f));   // diagonal
-        TestClip(new Vector2(-1.5f, 1.8f), new Vector2(1.8f, 1.5f));  // passes outside the corner 
+        // Line Clipping tests
+        TestClip(new Vector2(0.2f, 0.3f), new Vector2(0.5f, -0.4f));   // fully inside
+        TestClip(new Vector2(2f, 2f), new Vector2(3f, 1.5f));        // fully outside one side
+        TestClip(new Vector2(-2f, 0f), new Vector2(2f, 0f));         // horizontal
+        TestClip(new Vector2(0f, 3f), new Vector2(0f, -3f));         // vertical
+        TestClip(new Vector2(2.4f, 2f), new Vector2(-0.9f, -1.5f));  // diagonal
+        TestClip(new Vector2(-1.5f, 1.8f), new Vector2(1.8f, 1.5f)); // passes outside the corner
 
-        //Clip and draw every edge of the model
+        // Clip and count every edge of the model
         int lineCount = 0, pixelCount = 0;
         foreach (Vector3Int face in myModel.faces)
         {
@@ -102,28 +104,225 @@ public class Graphics_Pipeline : MonoBehaviour
             {
                 Vector2 start = projected[edge.x];
                 Vector2 end = projected[edge.y];
-
                 if (LineClip(ref start, ref end))
                 {
-                    List<Vector2Int> pixels = Bresenham(ToPixel(start, 1024, 1024), ToPixel(end, 1024, 1024));
+                    List<Vector2Int> pixels = Bresenham(ToPixel(start, textureSize, textureSize), ToPixel(end, textureSize, textureSize));
                     lineCount++;
                     pixelCount += pixels.Count;
                 }
             }
         }
         print($"Drew {lineCount} clipped edges using {pixelCount} pixels");
-
-        //test in each direction
-        print("Bresenham (0,0) to (6,2): " + string.Join(" ", Bresenham(new Vector2Int(0, 0), new Vector2Int(6, 2))));
-        print("Bresenham (0,0) to (2,6): " + string.Join(" ", Bresenham(new Vector2Int(0, 0), new Vector2Int(2, 6))));
-        print("Bresenham (6,2) to (0,0): " + string.Join(" ", Bresenham(new Vector2Int(6, 2), new Vector2Int(0, 0))));
-        print("Bresenham (0,0) to (6,-2): " + string.Join(" ", Bresenham(new Vector2Int(0, 0), new Vector2Int(6, -2))));
     }
 
+    // -------------------------------------------------------------
     void Update()
     {
+        if (textureFile == null)
+        {
+            Debug.LogError("textureFile is not assigned in the Inspector!");
+            return;
+        }
 
+        if (ScreenGO == null)
+        {
+            Debug.LogError("ScreenGO is not assigned in the Inspector!");
+            return;
+        }
+
+        if (screenTexture != null)
+        {
+            Destroy(screenTexture);
+        }
+
+        if (myModel == null)
+        {
+            myModel = new Model(textureSize);
+        }
+
+        angle += 1f;
+
+        Matrix4x4 trans = Matrix4x4.TRS(new Vector3(0, 0, 10), Quaternion.identity, Vector3.one);
+        Matrix4x4 world = Matrix4x4.TRS(new Vector3(0, 0, 10), Quaternion.AngleAxis(angle, Vector3.up), Vector3.one) * trans;
+        Matrix4x4 view = Matrix4x4.LookAt(Vector3.zero, new Vector3(0, 0, 10), Vector3.up).inverse;
+        Matrix4x4 proj = Matrix4x4.Perspective(90f, 1f, 1f, 1000f);
+        Matrix4x4 super = proj * view * world;
+
+        List<Vector4> verts = Homog(myModel.vertices);
+        List<Vector4> transformed = MatrixTransform(super, verts);
+        List<Vector2> projected = new List<Vector2>();
+
+        foreach (Vector4 v in transformed)
+        {
+            Vector4 p = Proj1(v);
+            projected.Add(new Vector2(p.x, p.y));
+        }
+
+        screenTexture = new Texture2D(textureSize, textureSize);
+
+        // Rasterize textured triangles
+        for (int i = 0; i < myModel.faces.Count; i++)
+        {
+            Vector3Int face = myModel.faces[i];
+            bool a = transformed[face.x].w < 0;
+            bool b = transformed[face.y].w < 0;
+            bool c = transformed[face.z].w < 0;
+
+            if (!(a && b && c)) continue;
+
+            Vector3Int tex = myModel.texture_index_list[i];
+            DrawTexturedTriangle(
+                screenTexture,
+                Pixelize(projected[face.x]),
+                Pixelize(projected[face.y]),
+                Pixelize(projected[face.z]),
+                myModel.texture_coordinates[tex.x],
+                myModel.texture_coordinates[tex.y],
+                myModel.texture_coordinates[tex.z]
+            );
+        }
+
+        // Draw wireframe edges on top
+        foreach (Vector3Int f in myModel.faces)
+        {
+            bool a = transformed[f.x].w < 0; // true = in front of the camera
+            bool b = transformed[f.y].w < 0;
+            bool c = transformed[f.z].w < 0;
+
+            if (a && b) DrawClippedLine(screenTexture, projected[f.x], projected[f.y]);
+            if (b && c) DrawClippedLine(screenTexture, projected[f.y], projected[f.z]);
+            if (c && a) DrawClippedLine(screenTexture, projected[f.z], projected[f.x]);
+        }
+
+        screenTexture.Apply();
+        ScreenGO.GetComponent<Renderer>().material.mainTexture = screenTexture;
     }
+
+    Vector4 Proj1(Vector4 v)
+    {
+        return new Vector4(v.x / v.w, v.y / v.w, v.z, v.w);
+    }
+    Vector2Int Pixelize(Vector2 v)
+    {
+        return new Vector2Int(Mathf.RoundToInt((v.x + 1) * 1023 / 2), Mathf.RoundToInt((v.y + 1) * 1023 / 2));
+    }
+
+    private void DrawClippedLine(Texture2D screen, Vector2 s, Vector2 e)
+    {
+        if (!LineClip(ref s, ref e)) return;
+
+        DrawLine(screen, Pixelize(s), Pixelize(e));
+    }
+    private void DrawLine(Texture2D Screen, Vector2Int bs, Vector2Int be)
+    {
+        List<Vector2Int> linePoints = bresh(bs, be);
+        foreach (Vector2Int point in linePoints)
+        {
+            Screen.SetPixel(point.x, point.y, Color.red);
+        }
+    }
+    List<Vector2Int> bresh(Vector2Int s, Vector2Int e)
+    {
+        List<Vector2Int> result = new List<Vector2Int>();
+
+        int dx = e.x - s.x;
+
+        if (dx < 0)
+        {
+            return bresh(e, s);
+        }
+
+        int dy = e.y - s.y;
+
+        if (dy < 0)
+        {
+            return NegY(bresh(NegY(s), NegY(e)));
+        }
+
+        if (dy > dx)
+        {
+            return SwapXY(bresh(SwapXY(s), SwapXY(e)));
+        }
+
+        int negative = 2 * (dy - dx); //orange
+        int positive = 2 * dy;        //yellow
+        int p = 2 * dy - dx;          //green
+
+        int x = s.x;
+        int y = s.y;
+
+        result.Add(new Vector2Int(x, y));
+
+        while (x < e.x)
+        {
+            x++;
+
+            if (p < 0)
+            {
+                p += positive;
+            }
+            else
+            {
+                y++;
+                p += negative;
+            }
+            result.Add(new Vector2Int(x, y));
+        }
+
+        return result;
+    }
+    private List<Vector2Int> NegY(List<Vector2Int> vector2Ints)
+    {
+        List<Vector2Int> result = new List<Vector2Int>();
+        foreach (Vector2Int v in vector2Ints)
+            result.Add(NegY(v));
+
+
+        return result;
+    }
+    private Vector2Int NegY(Vector2Int v)
+{
+    return new Vector2Int(v.x, -v.y);
+}
+
+    // ---------------- Rasterization & Triangle Filling ----------------
+    private void DrawTexturedTriangle(Texture2D screen, Vector2Int a2, Vector2Int b2, Vector2Int c2, Vector2 a_t, Vector2 b_t, Vector2 c_t)
+    {
+        Vector2 A = b2 - a2;
+        Vector2 B = c2 - a2;
+        Vector2 A_t = b_t - a_t;
+        Vector2 B_t = c_t - a_t;
+
+        float denom = A.x * B.y - A.y * B.x;
+        if (Mathf.Approximately(denom, 0f)) return;
+
+        int minX = Mathf.Max(0, Mathf.Min(a2.x, Mathf.Min(b2.x, c2.x)));
+        int maxX = Mathf.Min(textureSize - 1, Mathf.Max(a2.x, Mathf.Max(b2.x, c2.x)));
+        int minY = Mathf.Max(0, Mathf.Min(a2.y, Mathf.Min(b2.y, c2.y)));
+        int maxY = Mathf.Min(textureSize - 1, Mathf.Max(a2.y, Mathf.Max(b2.y, c2.y)));
+
+        for (int y_p = minY; y_p <= maxY; y_p++)
+        {
+            for (int x_p = minX; x_p <= maxX; x_p++)
+            {
+                float x = x_p - a2.x;
+                float y = y_p - a2.y;
+                float r = (x * B.y - y * B.x) / denom;
+                float s = (A.x * y - x * A.y) / denom;
+
+                if (r >= 0 && s >= 0 && r + s <= 1)
+                {
+                    Vector2 texture_point = a_t + r * A_t + s * B_t;
+                    int texX = Mathf.Clamp((int)(texture_point.x * textureFile.width), 0, textureFile.width - 1);
+                    int texY = Mathf.Clamp((int)(texture_point.y * textureFile.height), 0, textureFile.height - 1);
+                    Color color = textureFile.GetPixel(texX, texY);
+                    screen.SetPixel(x_p, y_p, color);
+                }
+            }
+        }
+    }
+
+
 
     // ---------------- Matrix helpers ----------------
 
@@ -174,6 +373,23 @@ public class Graphics_Pipeline : MonoBehaviour
     }
 
     // ---------------- Line Clipping (Cohen-Sutherland) ----------------
+
+    private void DrawClippedLine(Vector2 start, Vector2 end)
+    {
+        if (!LineClip(ref start, ref end)) return;
+
+        Vector2Int pStart = ToPixel(start, textureSize, textureSize);
+        Vector2Int pEnd = ToPixel(end, textureSize, textureSize);
+        List<Vector2Int> linePoints = Bresenham(pStart, pEnd);
+
+        foreach (Vector2Int point in linePoints)
+        {
+            if (point.x >= 0 && point.x < textureSize && point.y >= 0 && point.y < textureSize)
+            {
+                textureFile.SetPixel(point.x, point.y, Color.red);
+            }
+        }
+    }
 
     private void TestClip(Vector2 start, Vector2 end)
     {

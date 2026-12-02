@@ -5,8 +5,8 @@ public class Model
 {
     internal List<Vector3> vertices;
     internal List<Vector3Int> faces;
-    List<Vector2> texture_coordinates;
-    List<Vector3Int> texture_index_list;
+    public List<Vector2> texture_coordinates;
+    public List<Vector3Int> texture_index_list;
 
     // size of the texture image: 1024, 2048, 4096 ... (same layout, just higher resolution)
     public int textureSize = 1024;
