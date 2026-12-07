@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 
+//Bug: performance
+//Bug: front faces culled incoreectly, back faces shown
+
 public class Graphics_Pipeline : MonoBehaviour
 {
     private Model myModel;
@@ -113,6 +116,10 @@ public class Graphics_Pipeline : MonoBehaviour
             }
         }
         print($"Drew {lineCount} clipped edges using {pixelCount} pixels");
+
+        sourcePixels = textureFile.GetPixels();
+        sourceWidth = textureFile.width;
+        sourceHeight = textureFile.height;
     }
 
     // -------------------------------------------------------------
@@ -130,9 +137,13 @@ public class Graphics_Pipeline : MonoBehaviour
             return;
         }
 
-        if (screenTexture != null)
+        if (screenTexture == null)
         {
-            Destroy(screenTexture);
+            screenTexture = new Texture2D(textureSize, textureSize, TextureFormat.RGBA32, false);
+            screenTexture.filterMode = FilterMode.Point;
+            clearPixels = new Color[textureSize * textureSize];
+            for (int i = 0; i < clearPixels.Length; i++) clearPixels[i] = backgroundColor;
+            ScreenGO.GetComponent<Renderer>().material.mainTexture = screenTexture;
         }
 
         if (myModel == null)
@@ -142,10 +153,9 @@ public class Graphics_Pipeline : MonoBehaviour
 
         angle += 1f;
 
-        Matrix4x4 trans = Matrix4x4.TRS(new Vector3(0, 0, 10), Quaternion.identity, Vector3.one);
-        Matrix4x4 world = Matrix4x4.TRS(new Vector3(0, 0, 10), Quaternion.AngleAxis(angle, Vector3.up), Vector3.one) * trans;
+        Matrix4x4 world = Matrix4x4.TRS(new Vector3(0, 0, 10), Quaternion.AngleAxis(angle, Vector3.up), Vector3.one);
         Matrix4x4 view = Matrix4x4.LookAt(Vector3.zero, new Vector3(0, 0, 10), Vector3.up).inverse;
-        Matrix4x4 proj = Matrix4x4.Perspective(90f, 1f, 1f, 1000f);
+        Matrix4x4 proj = Matrix4x4.Perspective(fieldOfView, 1f, nearPlane, farPlane);
         Matrix4x4 super = proj * view * world;
 
         List<Vector4> verts = Homog(myModel.vertices);
@@ -158,7 +168,7 @@ public class Graphics_Pipeline : MonoBehaviour
             projected.Add(new Vector2(p.x, p.y));
         }
 
-        screenTexture = new Texture2D(textureSize, textureSize);
+        screenTexture.SetPixels(clearPixels);
 
         // Rasterize textured triangles
         for (int i = 0; i < myModel.faces.Count; i++)
@@ -195,7 +205,6 @@ public class Graphics_Pipeline : MonoBehaviour
         }
 
         screenTexture.Apply();
-        ScreenGO.GetComponent<Renderer>().material.mainTexture = screenTexture;
     }
 
     Vector4 Proj1(Vector4 v)
@@ -204,7 +213,9 @@ public class Graphics_Pipeline : MonoBehaviour
     }
     Vector2Int Pixelize(Vector2 v)
     {
-        return new Vector2Int(Mathf.RoundToInt((v.x + 1) * 1023 / 2), Mathf.RoundToInt((v.y + 1) * 1023 / 2));
+        int max = textureSize - 1;
+        return new Vector2Int(Mathf.RoundToInt((v.x + 1) * max / 2f),
+                              Mathf.RoundToInt((v.y + 1) * max / 2f));
     }
 
     private void DrawClippedLine(Texture2D screen, Vector2 s, Vector2 e)
@@ -310,13 +321,13 @@ public class Graphics_Pipeline : MonoBehaviour
                 float r = (x * B.y - y * B.x) / denom;
                 float s = (A.x * y - x * A.y) / denom;
 
+            
                 if (r >= 0 && s >= 0 && r + s <= 1)
                 {
                     Vector2 texture_point = a_t + r * A_t + s * B_t;
-                    int texX = Mathf.Clamp((int)(texture_point.x * textureFile.width), 0, textureFile.width - 1);
-                    int texY = Mathf.Clamp((int)(texture_point.y * textureFile.height), 0, textureFile.height - 1);
-                    Color color = textureFile.GetPixel(texX, texY);
-                    screen.SetPixel(x_p, y_p, color);
+                    int texX = Mathf.Clamp(Mathf.FloorToInt(texture_point.x * sourceWidth), 0, sourceWidth - 1);
+                    int texY = Mathf.Clamp(Mathf.FloorToInt(texture_point.y * sourceHeight), 0, sourceHeight - 1);
+                    screen.SetPixel(x_p, y_p, sourcePixels[texY * sourceWidth + texX]);
                 }
             }
         }
