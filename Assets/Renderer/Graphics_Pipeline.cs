@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using UnityEditor.Rendering;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 public class Graphics_Pipeline : MonoBehaviour
 {
@@ -29,7 +30,7 @@ public class Graphics_Pipeline : MonoBehaviour
 
     [Header("Model Settings")]
     public float rotationrate = 1f;
-    public float specular = 0.5f;
+
     public float Roughness = 32f;
 
     [Header("Camera Settings")]
@@ -41,8 +42,12 @@ public class Graphics_Pipeline : MonoBehaviour
     public bool useLighting = true;
     public Color lightColor = Color.white;
     public Vector3 lightPosition = new Vector3(0, 10, 0);
-    public float ambient = 0.2f;
-    public float diffuse = 0.8f;
+    [Range(0.0f, 1f)] public float ambientStr = 0.2f;
+    [Range(0.0f, 1f)] public float diffuseStr = 0.8f;
+
+    [Header("Post Process")]
+    public bool usePostProcess = true;
+
 
 
     // ________Fields________
@@ -53,6 +58,7 @@ public class Graphics_Pipeline : MonoBehaviour
     private Color32[] frameBuffer;
     private Color32[] source32;
     private float[] zBuffer;
+    private Color32[] postProcessBuffer;
     private int sourceWidth;
     private int sourceHeight;
     private float angle = 0f;
@@ -98,6 +104,10 @@ public class Graphics_Pipeline : MonoBehaviour
         BuildBackground();
         frameBuffer = new Color32[count];
         zBuffer = new float[count];
+
+        frameBuffer = new Color32[count];
+        zBuffer = new float[count];
+        postProcessBuffer = new Color32[count];
 
         source32 = textureFile.GetPixels32();
         sourceWidth = textureFile.width;
@@ -175,7 +185,9 @@ public class Graphics_Pipeline : MonoBehaviour
 
         if (drawWireframe) WireframePass(); // pass 7: optional edges
 
-        DisplayFrame();                     // pass 8: upload the frame to the screen texture
+        if (usePostProcess) PostProcess();                     // pass 8: optional post-processing (not implemented yet)
+
+        DisplayFrame();                     // pass 9: upload the frame to the screen texture
     }
 
 
@@ -260,7 +272,9 @@ public class Graphics_Pipeline : MonoBehaviour
 
 
     // ________Pass 5: Lighting________
-    // added scattering functionality to the lighting pass, so that the light is scattered based on the roughness of the material
+    // added a simple diffuse and specular lighting model, with ambient light.The specular is computed using the Phong reflection model.
+    // no self shadow or checks so inside of the A gets lit up the same as outside through the letter
+    //https://github.com/Robert-Sheehy/ComputerGraphics/blob/main/Lighting%20and%20HSR.docx
     private void LightingPass()
     {
         if (faceLight == null || faceLight.Length != myModel.faces.Count)
@@ -277,12 +291,11 @@ public class Graphics_Pipeline : MonoBehaviour
             Vector3 LVectorFromFace = (lightPosition - centre).normalized;
             Vector3 CVectorFromFace = (cameraPosition - centre).normalized;
 
-            float diffuseLight = diffuse * Mathf.Max(0f, Vector3.Dot(normal, LVectorFromFace));
+            float diffuseLight = diffuseStr * Mathf.Max(0f, Vector3.Dot(normal, LVectorFromFace));
+
             float SpecularLight = ComputeSpecular(normal, LVectorFromFace, CVectorFromFace);
            
-
-
-            float FaceBrightness = ambient + diffuseLight + SpecularLight;  
+            float FaceBrightness = ambientStr + diffuseLight * SpecularLight;  
 
             faceLight[i] = new Vector3(
                 lightColor.r * FaceBrightness,
@@ -290,15 +303,15 @@ public class Graphics_Pipeline : MonoBehaviour
                 lightColor.b * FaceBrightness);
         }
     }
+
     private float ComputeSpecular(Vector3 normal, Vector3 lightDir, Vector3 viewDir)
-    {
-       
+    {   
         Vector3 bounceDir= Vector3.Reflect(-lightDir, normal);
         float bounceAlighnment = Mathf.Max(0f, Vector3.Dot(viewDir, bounceDir));
 
-        if (Vector3.Dot(normal, lightDir) <= 0f) return 0f;
+        if (Vector3.Dot(normal, lightDir) <= 0f) return 0f;// light is behind the surface, so no specular
 
-        return specular * Mathf.Pow(bounceAlighnment, Roughness);
+        return  Mathf.Pow(bounceAlighnment, Mathf.Clamp(Roughness, 0f, 1f));
     }
 
 
@@ -541,7 +554,33 @@ public class Graphics_Pipeline : MonoBehaviour
     }
 
 
-    // ________Pass 8: Display frame________
+    // ________Pass 8: PostProcessing________
+    //for AA tried Box(3x3) processing and did not run well looked very blurry.
+
+    private void PostProcess()
+    {
+        int size = textureSize;
+
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                int i = y * size + x;
+
+                if (x == 0 || y == 0 || x == size - 1 || y == size - 1)
+                {
+                    postProcessBuffer[i] = frameBuffer[i];
+                    continue;
+                }
+
+                //AA pass would have been here.
+
+            }
+
+        }
+    }
+
+    // ________Pass 9: Display frame________
 
     private void DisplayFrame()
     {
