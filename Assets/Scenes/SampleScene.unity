@@ -293,7 +293,7 @@ Camera:
   near clip plane: 0.3
   far clip plane: 1000
   field of view: 60
-  orthographic: 0
+  orthographic: 1
   orthographic size: 5
   m_Depth: -1
   m_CullingMask:
@@ -319,7 +319,7 @@ Transform:
   m_GameObject: {fileID: 330585543}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 1, z: -10}
+  m_LocalPosition: {x: 0, y: 0, z: -10}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -621,7 +621,25 @@ MonoBehaviour:
   textureFile: {fileID: 2800000, guid: 2d2e58c6c43d0ad449b533ee00e5d173, type: 3}
   ScreenGO: {fileID: 191213328}
   textureSize: 1024
-  backgroundColor: {r: 0.15, g: 0.15, b: 0.2, a: 1}
+  drawWireframe: 0
+  skyTopColor: {r: 0.34509805, g: 0.4392157, b: 0.5803922, a: 1}
+  skyHorizonColor: {r: 0.8392157, g: 0.8784314, b: 0.8784314, a: 1}
+  groundColor: {r: 0.40784314, g: 0.38431373, b: 0.36078432, a: 1}
+  horizonHeight: 0.475
+  skyCurve: 0.7
+  horizonBlend: 0.015
+  DeltaTime: 0
+  frameRate: 0
+  rotationrate: 22.5
+  Roughness: 0.5
+  fieldOfView: 90
+  nearPlane: 0.3
+  farPlane: 1000
+  useLighting: 1
+  lightColor: {r: 1, g: 1, b: 1, a: 1}
+  lightPosition: {x: 100, y: 50, z: 100}
+  ambient: 0.2
+  diffuse: 0.8
 --- !u!4 &1209318492
 Transform:
   m_ObjectHideFlags: 0

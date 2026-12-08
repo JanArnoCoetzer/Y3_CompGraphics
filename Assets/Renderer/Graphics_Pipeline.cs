@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 using System.Diagnostics;
-using UnityEditor.Profiling;
+using UnityEditor.Rendering;
 using UnityEngine;
 
 public class Graphics_Pipeline : MonoBehaviour
@@ -8,36 +8,64 @@ public class Graphics_Pipeline : MonoBehaviour
     // ________Inspector________
 
     [Header("Scene References")]
-    public Texture2D textureFile;   
+    public Texture2D textureFile;
     public GameObject ScreenGO;
 
     [Header("Settings")]
     public int textureSize = 1024;
-    public Color backgroundColor = new Color(0.15f, 0.15f, 0.2f, 1f);
     public bool drawWireframe = false;
+
+    [Header("Background")]
+    public Color skyTopColor = new Color32(88, 112, 148, 255);
+    public Color skyHorizonColor = new Color32(214, 224, 224, 255);
+    public Color groundColor = new Color32(104, 98, 92, 255);
+    [Range(0f, 1f)] public float horizonHeight = 0.5f;
+    [Range(0.1f, 3f)] public float skyCurve = 0.7f;
+    [Range(0f, 0.1f)] public float horizonBlend = 0.015f;
 
     [Header("RuntimeVars")]
     public float DeltaTime;
     public int frameRate;
 
+    [Header("Model Settings")]
+    public float rotationrate = 1f;
+    public float specular = 0.5f;
+    public float Roughness = 32f;
+
+    [Header("Camera Settings")]
+    public float fieldOfView = 60f;
+    public float nearPlane = 0.3f;
+    public float farPlane = 1000f;
+
+    [Header("Light Settings")]
+    public bool useLighting = true;
+    public Color lightColor = Color.white;
+    public Vector3 lightPosition = new Vector3(0, 10, 0);
+    public float ambient = 0.2f;
+    public float diffuse = 0.8f;
+
+
     // ________Fields________
+
     private Model myModel;
     private Texture2D screenTexture;
     private Color32[] clear32;
     private Color32[] frameBuffer;
     private Color32[] source32;
     private float[] zBuffer;
-   
     private int sourceWidth;
     private int sourceHeight;
     private float angle = 0f;
+    private long lastTimestamp;
     private static readonly Color32 lineColour = new Color32(255, 0, 0, 255);
 
-    [Header("Model Settings")]
-    public float rotationrate = 1f;
+    // per-frame data shared between passes
+    private Matrix4x4 worldMatrix, viewMatrix, projectionMatrix, clipMatrix;
+    private List<Vector4> worldVerts, clipVerts;
+    private List<Vector2> projected;
+    private Vector3[] faceLight;
 
     // Demo camera / transform values (used by RunPipelineDemo)
-    [Header("Camera Settings")]
     private float rotationAngle = 30f;
     private Vector3 rotationAxis = new Vector3(0.935674292f, 0.249513145f, 0.249513145f);
     private Vector3 scaleBy = new Vector3(3, 1, 4);
@@ -45,10 +73,7 @@ public class Graphics_Pipeline : MonoBehaviour
     private Vector3 cameraPosition = new Vector3(17, 7, 54);
     private Vector3 cameraTarget = new Vector3(4, 3, 4);
     private Vector3 cameraUp = new Vector3(0.30656967f, 0.245255736f, 0.919709009f);
-    public float fieldOfView = 60f;
     private float aspectRatio = 16f / 9f;
-    public float nearPlane = 0.3f;
-    public float farPlane = 1000f;
 
 
     // ________Setup________
@@ -70,9 +95,7 @@ public class Graphics_Pipeline : MonoBehaviour
         screenTexture = new Texture2D(textureSize, textureSize, TextureFormat.RGBA32, false);
         screenTexture.filterMode = FilterMode.Point;
 
-        Color32 bg = backgroundColor;
-        clear32 = new Color32[count];
-        for (int i = 0; i < count; i++) clear32[i] = bg;
+        BuildBackground();
         frameBuffer = new Color32[count];
         zBuffer = new float[count];
 
@@ -80,39 +103,213 @@ public class Graphics_Pipeline : MonoBehaviour
         sourceWidth = textureFile.width;
         sourceHeight = textureFile.height;
 
-        ScreenGO.GetComponent<Renderer>().material.mainTexture = screenTexture;
+        // The frame looked dull, so it goes in the emissive slot of the material
+        // and the base colour is set to black so scene lighting adds nothing.
+        SetupScreenMaterial();
+    }
+
+    private void SetupScreenMaterial()
+    {
+        Material mat = ScreenGO.GetComponent<Renderer>().material;
+
+        // Frame goes in the emission slot
+        mat.EnableKeyword("_EMISSION");
+        mat.SetTexture("_EmissionMap", screenTexture);
+        mat.SetColor("_EmissionColor", Color.white);
+        mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+
+        // Base colour black, so scene lighting adds nothing
+        if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.black);   // URP Lit
+        if (mat.HasProperty("_Color")) mat.SetColor("_Color", Color.black);           // Built-in Standard
+
+        // No shiny highlights
+        if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0f);          // URP Lit
+        if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", 0f);          // Built-in Standard
+        if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
+    }
+
+    private void BuildBackground()
+    {
+        int count = textureSize * textureSize;
+        clear32 = new Color32[count];
+
+        for (int y = 0; y < textureSize; y++)
+        {
+            // Flipped: row 0 gets height 1, the last row gets height 0
+            float height = 1f - y / (float)(textureSize - 1);
+
+            // Sky: pale at the horizon, blending to the top colour
+            float skyAmount = Mathf.Clamp01((height - horizonHeight) / (1f - horizonHeight));
+            Color sky = Color.Lerp(skyHorizonColor, skyTopColor, Mathf.Pow(skyAmount, skyCurve));
+
+            // Soft edge between ground and sky, centred on the horizon
+            float edge = Mathf.Clamp01((height - horizonHeight) / Mathf.Max(horizonBlend, 0.0001f) + 0.5f);
+            Color32 rowColour = Color.Lerp(groundColor, sky, Mathf.SmoothStep(0f, 1f, edge));
+
+            int rowStart = y * textureSize;
+            for (int x = 0; x < textureSize; x++)
+                clear32[rowStart + x] = rowColour;
+        }
     }
 
 
-    // ________Per-frame rendering________
+    // ________Update (runs the passes in order)________
 
     void Update()
     {
-        long FrameTimeStart = Stopwatch.GetTimestamp();
+        UpdateDeltaTime();
 
         angle += rotationrate * DeltaTime;
 
+        BuildMatrices();                    // pass 1: matrices
 
-        // Build the transformation matrices and apply them to the model's vertices
-        Matrix4x4 world = Matrix4x4.TRS(new Vector3(0, 0, 10), Quaternion.AngleAxis(angle, Vector3.up), Vector3.one);
-        Matrix4x4 view = Matrix4x4.LookAt(Vector3.zero, new Vector3(0, 0, 10), Vector3.up).inverse;
-        Matrix4x4 proj = Matrix4x4.Perspective(fieldOfView, 1f, nearPlane, farPlane);
-        Matrix4x4 super = proj * view * world;
+        TransformVertices();                // pass 2: model space -> world space and clip space
 
+        PerspectiveDividePass();            // pass 3: clip space -> viewport (-1..1)
+
+        ClearBuffers();                     // pass 4: background colour and far depth
+
+        if (useLighting) LightingPass();    // pass 5: one light value per face
+
+        RasterisePass();                    // pass 6: textured, lit, depth-tested triangles
+
+        if (drawWireframe) WireframePass(); // pass 7: optional edges
+
+        DisplayFrame();                     // pass 8: upload the frame to the screen texture
+    }
+
+
+    // ________Delta time________
+
+    private void UpdateDeltaTime()
+    {
+        long TimeNow = Stopwatch.GetTimestamp();
+
+        float ExactTime = (TimeNow - lastTimestamp) / (float)Stopwatch.Frequency;
+       
+        lastTimestamp = TimeNow;
         
-        List<Vector4> transformed = MatrixTransform(super, Homog(myModel.vertices));
-        List<Vector2> projected = new List<Vector2>(transformed.Count);
-        foreach (Vector4 v in transformed)
-            projected.Add(new Vector2(v.x / v.w, v.y / v.w));
+        DeltaTime = ExactTime;
+       
+        frameRate = (int)(1f / ExactTime);   
+        
+    }
 
-        // frame buffer = background colour, Z buffer = maximum distance of the frustum
+
+    // ________Pass 1: Matrices________
+
+    private void BuildMatrices()
+    {
+        worldMatrix = Matrix4x4.TRS(new Vector3(0, 0, 10), Quaternion.AngleAxis(angle, Vector3.up), Vector3.one);
+        viewMatrix = Matrix4x4.LookAt(Vector3.zero, new Vector3(0, 0, 10), Vector3.up).inverse;
+        projectionMatrix = Matrix4x4.Perspective(fieldOfView, 1f, nearPlane, farPlane);
+        clipMatrix = projectionMatrix * viewMatrix * worldMatrix;
+    }
+
+
+    // ________Pass 2: Transform vertices________
+
+    private void TransformVertices()
+    {
+        List<Vector4> homogeneousVertices = Homog(myModel.vertices);
+        worldVerts = MatrixTransform(worldMatrix, homogeneousVertices);   // needed for lighting
+        clipVerts = MatrixTransform(clipMatrix, homogeneousVertices);     // needed for drawing
+    }
+
+    private List<Vector4> Homog(List<Vector3> vertices)
+    {
+        List<Vector4> result = new List<Vector4>(vertices.Count);
+        foreach (Vector3 v in vertices)
+            result.Add(new Vector4(v.x, v.y, v.z, 1f));
+        return result;
+    }
+
+    private List<Vector4> MatrixTransform(Matrix4x4 matrix, List<Vector4> verts)
+    {
+        List<Vector4> hold = new List<Vector4>(verts.Count);
+        foreach (Vector4 v in verts)
+            hold.Add(matrix * v);
+        return hold;
+    }
+
+
+    // ________Pass 3: Perspective divide________
+
+    private void PerspectiveDividePass()
+    {
+        projected = PerspectiveDivide(clipVerts);
+    }
+
+    private List<Vector2> PerspectiveDivide(List<Vector4> verts)
+    {
+        // Unity's projection matrix puts -z into w, so dividing by w does x / -z and y / -z
+        List<Vector2> hold = new List<Vector2>(verts.Count);
+        foreach (Vector4 v in verts)
+            hold.Add(new Vector2(v.x / v.w, v.y / v.w));
+        return hold;
+    }
+
+
+    // ________Pass 4: Clear buffers________
+
+    private void ClearBuffers()
+    {
         System.Array.Copy(clear32, frameBuffer, clear32.Length);
         System.Array.Fill(zBuffer, farPlane);
+    }
+
+
+    // ________Pass 5: Lighting________
+    // added scattering functionality to the lighting pass, so that the light is scattered based on the roughness of the material
+    private void LightingPass()
+    {
+        if (faceLight == null || faceLight.Length != myModel.faces.Count)
+            faceLight = new Vector3[myModel.faces.Count];
 
         for (int i = 0; i < myModel.faces.Count; i++)
         {
+            Vector3Int MFaces = myModel.faces[i];
+            Vector3 VertexA = worldVerts[MFaces.x], VertexB = worldVerts[MFaces.y], VertexC = worldVerts[MFaces.z];
+
+            Vector3 normal = Vector3.Cross(VertexB - VertexA, VertexC - VertexA).normalized;
+
+            Vector3 centre = (VertexA + VertexB + VertexC) / 3f;
+            Vector3 LVectorFromFace = (lightPosition - centre).normalized;
+            Vector3 CVectorFromFace = (cameraPosition - centre).normalized;
+
+            float diffuseLight = diffuse * Mathf.Max(0f, Vector3.Dot(normal, LVectorFromFace));
+            float SpecularLight = ComputeSpecular(normal, LVectorFromFace, CVectorFromFace);
+           
+
+
+            float FaceBrightness = ambient + diffuseLight + SpecularLight;  
+
+            faceLight[i] = new Vector3(
+                lightColor.r * FaceBrightness,
+                lightColor.g * FaceBrightness,
+                lightColor.b * FaceBrightness);
+        }
+    }
+    private float ComputeSpecular(Vector3 normal, Vector3 lightDir, Vector3 viewDir)
+    {
+       
+        Vector3 bounceDir= Vector3.Reflect(-lightDir, normal);
+        float bounceAlighnment = Mathf.Max(0f, Vector3.Dot(viewDir, bounceDir));
+
+        if (Vector3.Dot(normal, lightDir) <= 0f) return 0f;
+
+        return specular * Mathf.Pow(bounceAlighnment, Roughness);
+    }
+
+
+    // ________Pass 6: Rasterise triangles________
+
+    private void RasterisePass()
+    {
+        for (int i = 0; i < myModel.faces.Count; i++)
+        {
             Vector3Int face = myModel.faces[i];
-            float wa = transformed[face.x].w, wb = transformed[face.y].w, wc = transformed[face.z].w;
+            float wa = clipVerts[face.x].w, wb = clipVerts[face.y].w, wc = clipVerts[face.z].w;
 
             if (!(wa < 0 && wb < 0 && wc < 0)) continue;   // behind the camera
 
@@ -120,29 +317,10 @@ public class Graphics_Pipeline : MonoBehaviour
             DrawTexturedTriangle(
                 Pixelize(projected[face.x]), Pixelize(projected[face.y]), Pixelize(projected[face.z]),
                 myModel.texture_coordinates[tex.x], myModel.texture_coordinates[tex.y], myModel.texture_coordinates[tex.z],
-                -wa, -wb, -wc);   // distance from the camera
+                -wa, -wb, -wc,   // distance from the camera
+                useLighting ? faceLight[i] : Vector3.one);   // Vector3.one = unchanged texel colour
         }
-
-        if (drawWireframe)
-        {
-            foreach (Vector3Int f in myModel.faces)
-            {
-                bool a = transformed[f.x].w < 0, b = transformed[f.y].w < 0, c = transformed[f.z].w < 0;
-                if (a && b) DrawClippedLine(projected[f.x], projected[f.y]);
-                if (b && c) DrawClippedLine(projected[f.y], projected[f.z]);
-                if (c && a) DrawClippedLine(projected[f.z], projected[f.x]);
-            }
-        }
-
-        screenTexture.SetPixels32(frameBuffer);
-        screenTexture.Apply(false);
-
-        DeltaTime = (Stopwatch.GetTimestamp() - FrameTimeStart) / (float)Stopwatch.Frequency;
-        frameRate = (int)(1f / DeltaTime);
     }
-
-
-    // ________Rasterisation________
 
     // Viewport (-1..1) to pixel coordinates, origin bottom-left
     private Vector2Int Pixelize(Vector2 v)
@@ -152,53 +330,98 @@ public class Graphics_Pipeline : MonoBehaviour
                               Mathf.RoundToInt((v.y + 1) / 2f * max));
     }
 
-    private void DrawTexturedTriangle(Vector2Int a2, Vector2Int b2, Vector2Int c2,
-                                      Vector2 a_t, Vector2 b_t, Vector2 c_t,
-                                      float zA, float zB, float zC)
+    private void DrawTexturedTriangle(Vector2Int screenA, Vector2Int screenB, Vector2Int screenC,
+                                      Vector2 uvA, Vector2 uvB, Vector2 uvC,
+                                      float distanceA, float distanceB, float distanceC,
+                                      Vector3 lightMultiplier)
     {
-        float ax = b2.x - a2.x, ay = b2.y - a2.y;
-        float bx = c2.x - a2.x, by = c2.y - a2.y;
-        float denom = ax * by - ay * bx;
-        if (Mathf.Approximately(denom, 0f)) return;
-        float invDenom = 1f / denom;
+        // Edges from corner A to corners B and C (in pixels)
+        float edgeABx = screenB.x - screenA.x, edgeABy = screenB.y - screenA.y;
+        float edgeACx = screenC.x - screenA.x, edgeACy = screenC.y - screenA.y;
 
-        Vector2 A_t = b_t - a_t, B_t = c_t - a_t;
+        // Twice the signed triangle area; zero means the triangle is edge-on
+        float areaDenominator = edgeABx * edgeACy - edgeABy * edgeACx;
+        if (Mathf.Approximately(areaDenominator, 0f)) return;
+        float invAreaDenominator = 1f / areaDenominator;
 
         // 1/distance is linear in screen space, so interpolate that and invert per pixel
-        float iA = 1f / zA, iB = 1f / zB, iC = 1f / zC;
-        float dB = iB - iA, dC = iC - iA;
+        float invDistanceA = 1f / distanceA, invDistanceB = 1f / distanceB, invDistanceC = 1f / distanceC;
+        float invDistanceDeltaAB = invDistanceB - invDistanceA;
+        float invDistanceDeltaAC = invDistanceC - invDistanceA;
 
-        int minX = Mathf.Max(0, Mathf.Min(a2.x, Mathf.Min(b2.x, c2.x)));
-        int maxX = Mathf.Min(textureSize - 1, Mathf.Max(a2.x, Mathf.Max(b2.x, c2.x)));
-        int minY = Mathf.Max(0, Mathf.Min(a2.y, Mathf.Min(b2.y, c2.y)));
-        int maxY = Mathf.Min(textureSize - 1, Mathf.Max(a2.y, Mathf.Max(b2.y, c2.y)));
+        //I could not get warping with the texture to work properly, so I asked Ai to help fixing it:
+        // AI Fix (texture warping fix): texture coordinates must NOT be interpolated
+        // directly across the screen. Perspective makes distant parts of a triangle
+        // appear smaller, so plain (affine) interpolation of uv makes the pattern bend
+        // along each triangle's diagonal. Instead, uv/distance and 1/distance are both
+        // linear in screen space. interpolate them with the same barycentric weights
+        // and divide at each pixel (multiplying by pixelDepth, which equals
+        // 1 / interpolated(1/distance)) to recover the true, perspective-correct uv.
 
-        float drdx = by * invDenom;
-        float dsdx = -ay * invDenom;
+        Vector2 uvOverDistanceA = uvA * invDistanceA;
+        Vector2 uvOverDistanceDeltaAB = uvB * invDistanceB - uvOverDistanceA;
+        Vector2 uvOverDistanceDeltaAC = uvC * invDistanceC - uvOverDistanceA;
 
-        for (int y_p = minY; y_p <= maxY; y_p++)
+        // Bounding box of the triangle, clamped to the screen
+        int boxMinX = Mathf.Max(0, Mathf.Min(screenA.x, Mathf.Min(screenB.x, screenC.x)));
+        int boxMaxX = Mathf.Min(textureSize - 1, Mathf.Max(screenA.x, Mathf.Max(screenB.x, screenC.x)));
+        int boxMinY = Mathf.Max(0, Mathf.Min(screenA.y, Mathf.Min(screenB.y, screenC.y)));
+        int boxMaxY = Mathf.Min(textureSize - 1, Mathf.Max(screenA.y, Mathf.Max(screenB.y, screenC.y)));
+
+        // How much the weights change for each pixel step to the right
+        float weightBStepX = edgeACy * invAreaDenominator;
+        float weightCStepX = -edgeABy * invAreaDenominator;
+
+        for (int pixelY = boxMinY; pixelY <= boxMaxY; pixelY++)
         {
-            float y = y_p - a2.y;
-            float x0 = minX - a2.x;
-            float r = (x0 * by - y * bx) * invDenom;
-            float s = (ax * y - x0 * ay) * invDenom;
-            int row = y_p * textureSize;
+            float offsetY = pixelY - screenA.y;
+            float offsetX = boxMinX - screenA.x;
 
-            for (int x_p = minX; x_p <= maxX; x_p++, r += drdx, s += dsdx)
+            // Barycentric weights of corners B and C at the start of this row
+            float weightB = (offsetX * edgeACy - offsetY * edgeACx) * invAreaDenominator;
+            float weightC = (edgeABx * offsetY - offsetX * edgeABy) * invAreaDenominator;
+            int rowStart = pixelY * textureSize;
+
+            for (int pixelX = boxMinX; pixelX <= boxMaxX; pixelX++, weightB += weightBStepX, weightC += weightCStepX)
             {
-                if (r < 0f || s < 0f || r + s > 1f) continue;
+                // Outside the triangle
+                if (weightB < 0f || weightC < 0f || weightB + weightC > 1f) continue;
 
-                float depth = 1f / (iA + r * dB + s * dC);
-                int idx = row + x_p;
-                if (depth >= zBuffer[idx]) continue;   // something nearer is already there
-                zBuffer[idx] = depth;
+                float invDistance = invDistanceA + weightB * invDistanceDeltaAB + weightC * invDistanceDeltaAC;
+                float pixelDepth = 1f / invDistance;
+                int pixelIndex = rowStart + pixelX;
+                if (pixelDepth >= zBuffer[pixelIndex]) continue;   // something nearer is already there
+                zBuffer[pixelIndex] = pixelDepth;
 
-                float u = a_t.x + r * A_t.x + s * B_t.x;
-                float v = a_t.y + r * A_t.y + s * B_t.y;
-                int texX = Mathf.Clamp(Mathf.FloorToInt(u * sourceWidth), 0, sourceWidth - 1);
-                int texY = Mathf.Clamp(Mathf.FloorToInt(v * sourceHeight), 0, sourceHeight - 1);
-                frameBuffer[idx] = source32[texY * sourceWidth + texX];
+                // AI NOTE (texture warping fix): perspective-correct uv.
+                // Interpolate uv/distance, then multiply by pixelDepth to undo the division.
+                float texU = (uvOverDistanceA.x + weightB * uvOverDistanceDeltaAB.x + weightC * uvOverDistanceDeltaAC.x) * pixelDepth;
+                float texV = (uvOverDistanceA.y + weightB * uvOverDistanceDeltaAB.y + weightC * uvOverDistanceDeltaAC.y) * pixelDepth;
+                int texelX = Mathf.Clamp(Mathf.FloorToInt(texU * sourceWidth), 0, sourceWidth - 1);
+                int texelY = Mathf.Clamp(Mathf.FloorToInt(texV * sourceHeight), 0, sourceHeight - 1);
+
+                // Sample the texture and apply the light value
+                Color32 texel = source32[texelY * sourceWidth + texelX];
+                frameBuffer[pixelIndex] = new Color32(
+                    (byte)Mathf.Clamp(texel.r * lightMultiplier.x, 0f, 255f),
+                    (byte)Mathf.Clamp(texel.g * lightMultiplier.y, 0f, 255f),
+                    (byte)Mathf.Clamp(texel.b * lightMultiplier.z, 0f, 255f),
+                    texel.a);
             }
+        }
+    }
+
+
+    // ________Pass 7: Wireframe (clipping and line drawing)________
+
+    private void WireframePass()
+    {
+        foreach (Vector3Int f in myModel.faces)
+        {
+            bool a = clipVerts[f.x].w < 0, b = clipVerts[f.y].w < 0, c = clipVerts[f.z].w < 0;
+            if (a && b) DrawClippedLine(projected[f.x], projected[f.y]);
+            if (b && c) DrawClippedLine(projected[f.y], projected[f.z]);
+            if (c && a) DrawClippedLine(projected[f.z], projected[f.x]);
         }
     }
 
@@ -211,6 +434,57 @@ public class Graphics_Pipeline : MonoBehaviour
             if (p.x >= 0 && p.x < textureSize && p.y >= 0 && p.y < textureSize)
                 frameBuffer[p.y * textureSize + p.x] = lineColour;
         }
+    }
+
+    // Cohen-Sutherland line clipping
+    public bool LineClip(ref Vector2 start, ref Vector2 end)
+    {
+        OutCode startO = new OutCode(start);
+        OutCode endO = new OutCode(end);
+        OutCode inViewport = new OutCode();
+
+        // both points inside
+        if ((startO + endO) == inViewport)
+            return true;
+
+        // both points outside the same edge
+        if ((startO * endO) != inViewport)
+            return false;
+
+        // make sure start is the point outside the viewport
+        if (startO == inViewport)
+            return LineClip(ref end, ref start);
+
+        // move start onto the edge
+        if (startO.up)
+        {
+            float n = (end.x - start.x) / (end.y - start.y); // 1/m
+            start = new Vector2(start.x + n * (1 - start.y), 1);
+            return LineClip(ref start, ref end);
+        }
+
+        if (startO.down)
+        {
+            float n = (end.x - start.x) / (end.y - start.y); // 1/m
+            start = new Vector2(start.x + n * (-1 - start.y), -1);
+            return LineClip(ref start, ref end);
+        }
+
+        if (startO.left)
+        {
+            float m = (end.y - start.y) / (end.x - start.x);
+            start = new Vector2(-1, start.y + m * (-1 - start.x));
+            return LineClip(ref start, ref end);
+        }
+
+        if (startO.right)
+        {
+            float m = (end.y - start.y) / (end.x - start.x);
+            start = new Vector2(1, start.y + m * (1 - start.x));
+            return LineClip(ref start, ref end);
+        }
+
+        return false;
     }
 
     // Bresenham for any direction
@@ -267,84 +541,12 @@ public class Graphics_Pipeline : MonoBehaviour
     }
 
 
-    // ________Matrix helpers________
+    // ________Pass 8: Display frame________
 
-    private List<Vector4> Homog(List<Vector3> vertices)
+    private void DisplayFrame()
     {
-        List<Vector4> result = new List<Vector4>(vertices.Count);
-        foreach (Vector3 v in vertices)
-            result.Add(new Vector4(v.x, v.y, v.z, 1f));
-        return result;
-    }
-
-    private List<Vector4> MatrixTransform(Matrix4x4 matrix, List<Vector4> verts)
-    {
-        List<Vector4> hold = new List<Vector4>(verts.Count);
-        foreach (Vector4 v in verts)
-            hold.Add(matrix * v);
-        return hold;
-    }
-
-    private List<Vector2> PerspectiveDivide(List<Vector4> verts)
-    {
-        // Unity's projection matrix puts -z into w, so dividing by w does x / -z and y / -z
-        List<Vector2> hold = new List<Vector2>(verts.Count);
-        foreach (Vector4 v in verts)
-            hold.Add(new Vector2(v.x / v.w, v.y / v.w));
-        return hold;
-    }
-
-
-    // ________Line clipping (Cohen-Sutherland)________
-
-    public bool LineClip(ref Vector2 start, ref Vector2 end)
-    {
-        OutCode startO = new OutCode(start);
-        OutCode endO = new OutCode(end);
-        OutCode inViewport = new OutCode();
-
-        // both points inside
-        if ((startO + endO) == inViewport)
-            return true;
-
-        // both points outside the same edge
-        if ((startO * endO) != inViewport)
-            return false;
-
-        // make sure start is the point outside the viewport
-        if (startO == inViewport)
-            return LineClip(ref end, ref start);
-
-        // move start onto the edge
-        if (startO.up)
-        {
-            float n = (end.x - start.x) / (end.y - start.y); // 1/m
-            start = new Vector2(start.x + n * (1 - start.y), 1);
-            return LineClip(ref start, ref end);
-        }
-
-        if (startO.down)
-        {
-            float n = (end.x - start.x) / (end.y - start.y); // 1/m
-            start = new Vector2(start.x + n * (-1 - start.y), -1);
-            return LineClip(ref start, ref end);
-        }
-
-        if (startO.left)
-        {
-            float m = (end.y - start.y) / (end.x - start.x);
-            start = new Vector2(-1, start.y + m * (-1 - start.x));
-            return LineClip(ref start, ref end);
-        }
-
-        if (startO.right)
-        {
-            float m = (end.y - start.y) / (end.x - start.x);
-            start = new Vector2(1, start.y + m * (1 - start.x));
-            return LineClip(ref start, ref end);
-        }
-
-        return false;
+        screenTexture.SetPixels32(frameBuffer);
+        screenTexture.Apply(false);
     }
 
 
@@ -388,8 +590,8 @@ public class Graphics_Pipeline : MonoBehaviour
         List<Vector4> finalImage = MatrixTransform(everythingMatrix, verts);
         Display("Final Image (should match Image After Projection)", finalImage);
 
-        List<Vector2> projected = PerspectiveDivide(finalImage);
-        Display("Projected 2D Points", projected);
+        List<Vector2> demoProjected = PerspectiveDivide(finalImage);
+        Display("Projected 2D Points", demoProjected);
 
         TestClip(new Vector2(0.2f, 0.3f), new Vector2(0.5f, -0.4f));   // fully inside
         TestClip(new Vector2(2f, 2f), new Vector2(3f, 1.5f));          // fully outside one side
@@ -403,8 +605,8 @@ public class Graphics_Pipeline : MonoBehaviour
         {
             foreach (Vector2Int edge in new[] { new Vector2Int(face.x, face.y), new Vector2Int(face.y, face.z), new Vector2Int(face.z, face.x) })
             {
-                Vector2 start = projected[edge.x];
-                Vector2 end = projected[edge.y];
+                Vector2 start = demoProjected[edge.x];
+                Vector2 end = demoProjected[edge.y];
                 if (LineClip(ref start, ref end))
                 {
                     lineCount++;
@@ -445,4 +647,15 @@ public class Graphics_Pipeline : MonoBehaviour
         foreach (Vector2 p in points)
             print($"{p.x:F4}, {p.y:F4}");
     }
+
+ /*
+ * ________AI Disclosure________
+ *
+ * Tool used: Perplexity (AI assistant), December 2026.
+ *
+ * What the AI assisted with:
+ *  - Structure: splitting the Update function into one function per pipeline pass
+ *  - Texturing: identified the warping as affine uv interpolation and drafted the
+ *    perspective-correct fix in DrawTexturedTriangle() (marked "AI NOTE")..
+ */
 }
